@@ -23,16 +23,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import org.pratyahara.app.platform.accessibility.AppMonitoringService
 import org.pratyahara.app.ui.theme.PratyaharaTheme
 
 class BlockedAppActivity : ComponentActivity() {
 
-    private var endsAtEpochMillis: Long = 0L
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        endsAtEpochMillis = intent.getLongExtra(EXTRA_ENDS_AT, 0L)
+        val endsAtEpochMillis =
+            intent.getLongExtra(EXTRA_ENDS_AT, 0L)
+
+        val featureBlocked =
+            intent.getBooleanExtra(EXTRA_FEATURE_BLOCKED, false)
+
+        val blockedPackageName =
+            intent.getStringExtra(EXTRA_BLOCKED_PACKAGE)
 
         if (endsAtEpochMillis <= 0L) {
             finish()
@@ -42,11 +48,17 @@ class BlockedAppActivity : ComponentActivity() {
         setContent {
             PratyaharaTheme {
                 BackHandler(enabled = true) {
-                    // Back navigation is intentionally disabled during focus.
+                    if (featureBlocked) {
+                        blockedPackageName?.let {
+                            AppMonitoringService.closeRestrictedContent(it)
+                        }
+                        finish()
+                    }
                 }
 
                 BlockingScreen(
                     endsAtEpochMillis = endsAtEpochMillis,
+                    featureBlocked = featureBlocked,
                     onSessionExpired = { finish() }
                 )
             }
@@ -56,12 +68,19 @@ class BlockedAppActivity : ComponentActivity() {
     companion object {
         const val EXTRA_ENDS_AT =
             "org.pratyahara.app.EXTRA_ENDS_AT"
+
+        const val EXTRA_FEATURE_BLOCKED =
+            "org.pratyahara.app.EXTRA_FEATURE_BLOCKED"
+
+        const val EXTRA_BLOCKED_PACKAGE =
+            "org.pratyahara.app.EXTRA_BLOCKED_PACKAGE"
     }
 }
 
 @androidx.compose.runtime.Composable
 private fun BlockingScreen(
     endsAtEpochMillis: Long,
+    featureBlocked: Boolean,
     onSessionExpired: () -> Unit
 ) {
     var remainingSeconds by remember {
@@ -73,9 +92,10 @@ private fun BlockingScreen(
             val remainingMillis =
                 endsAtEpochMillis - System.currentTimeMillis()
 
-            remainingSeconds = ((remainingMillis + 999L) / 1000L)
-                .coerceAtLeast(0L)
-                .toInt()
+            remainingSeconds =
+                ((remainingMillis + 999L) / 1000L)
+                    .coerceAtLeast(0L)
+                    .toInt()
 
             if (remainingMillis <= 0L) {
                 onSessionExpired()
@@ -117,7 +137,11 @@ private fun BlockingScreen(
             Spacer(Modifier.height(12.dp))
 
             Text(
-                text = "This app is unavailable during your focus session.",
+                text = if (featureBlocked) {
+                    "This content is unavailable during your focus session."
+                } else {
+                    "This app is unavailable during your focus session."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

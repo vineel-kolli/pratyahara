@@ -7,16 +7,19 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.pratyahara.app.data.local.dao.BlockedAppDao
+import org.pratyahara.app.data.local.dao.BlockerSettingsDao
 import org.pratyahara.app.data.local.dao.FocusSessionDao
 import org.pratyahara.app.data.local.entity.BlockedAppEntity
+import org.pratyahara.app.data.local.entity.BlockerSettingsEntity
 import org.pratyahara.app.data.local.entity.FocusSessionEntity
 
 @Database(
     entities = [
         BlockedAppEntity::class,
-        FocusSessionEntity::class
+        FocusSessionEntity::class,
+        BlockerSettingsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PratyaharaDatabase : RoomDatabase() {
@@ -25,6 +28,8 @@ abstract class PratyaharaDatabase : RoomDatabase() {
 
     abstract fun focusSessionDao(): FocusSessionDao
 
+    abstract fun blockerSettingsDao(): BlockerSettingsDao
+
     companion object {
 
         @Volatile
@@ -32,7 +37,6 @@ abstract class PratyaharaDatabase : RoomDatabase() {
 
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS focus_sessions (
@@ -54,6 +58,28 @@ abstract class PratyaharaDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS blocker_settings (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        instagramReelsEnabled INTEGER NOT NULL,
+                        youtubeShortsEnabled INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT INTO blocker_settings
+                    (id, instagramReelsEnabled, youtubeShortsEnabled)
+                    VALUES (1, 0, 0)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): PratyaharaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -61,7 +87,7 @@ abstract class PratyaharaDatabase : RoomDatabase() {
                     PratyaharaDatabase::class.java,
                     "pratyahara.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
