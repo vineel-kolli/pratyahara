@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -248,11 +251,11 @@ private fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "प",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.Medium
+            Image(
+                painter = painterResource(id = R.drawable.pratyahara_logo),
+                contentDescription = "Pratyāhāra logo",
+                modifier = Modifier.size(36.dp),
+                contentScale = ContentScale.Fit
             )
 
             Text(

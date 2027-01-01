@@ -1,8 +1,24 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val releaseStoreFile = providers.gradleProperty("PRATYAHARA_STORE_FILE").orNull
+val releaseKeyAlias = providers.gradleProperty("PRATYAHARA_KEY_ALIAS").orNull
+
+val releaseStorePassword = providers.gradleProperty("PRATYAHARA_STORE_PASSWORD_B64")
+    .orNull?.let {
+        String(Base64.getDecoder().decode(it), Charsets.UTF_8)
+    }
+
+val releaseKeyPassword = providers.gradleProperty("PRATYAHARA_KEY_PASSWORD_B64")
+    .orNull?.let {
+        String(Base64.getDecoder().decode(it), Charsets.UTF_8)
+    }
+
 android {
     namespace = "org.pratyahara.app"
     compileSdk {
@@ -19,12 +35,18 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = releaseStoreFile?.let { file(it) }
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {

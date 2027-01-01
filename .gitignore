@@ -16,3 +16,11 @@ local.properties
 
 # Android Studio
 .idea/
+
+secrets.txt
+
+# Android release signing
+*.jks
+*.keystore
+keystore.properties
+signing.properties
