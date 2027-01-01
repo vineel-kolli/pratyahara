@@ -57,6 +57,9 @@ class AppMonitoringService : AccessibilityService() {
     private var featureOverlayVisible = false
     private var featureOverlayView: View? = null
     private var featureOverlayPackage: String? = null
+    private var noticeView: View? = null
+    private val hideNotice = Runnable { removeNotice() }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
 
@@ -214,8 +217,75 @@ class AppMonitoringService : AccessibilityService() {
         if (isRestrictedContentOpen(packageName)) {
             Log.d(TAG, "Restricted content detected: $packageName")
 
-            showFeatureOverlay(packageName)
+            exitRestrictedContent(packageName)
         }
+    }
+
+    private fun exitRestrictedContent(packageName: String) {
+        val tappedHome = clickHomeTab(packageName)
+        val success = tappedHome || performGlobalAction(GLOBAL_ACTION_BACK)
+        Log.d(TAG, "Exit $packageName: homeTab=$tappedHome success=$success")
+
+        val name = if (packageName == INSTAGRAM_PACKAGE) "Reels" else "Shorts"
+        showNotice(name)
+    }
+
+    private fun clickHomeTab(packageName: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != packageName) return false
+
+        val tabs = if (packageName == INSTAGRAM_PACKAGE) {
+            root.findAccessibilityNodeInfosByViewId("$INSTAGRAM_PACKAGE:id/feed_tab")
+        } else {
+            root.findAccessibilityNodeInfosByText("Home")
+                .filter { it.contentDescription?.toString() == "Home" }
+        }
+
+        return tabs.any {
+            it.isVisibleToUser && it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+    }
+
+    private fun showNotice(name: String) {
+        removeNotice()
+
+        val card = TextView(this).apply {
+            text = "You can't access $name right now.\nBlocking is on. Stay focused."
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(18), dp(24), dp(18))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.rgb(36, 76, 59))
+            }
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.CENTER }
+
+        try {
+            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(card, params)
+            noticeView = card
+            mainHandler.postDelayed(hideNotice, 3_000L)
+            Log.d(TAG, "Notice shown for $name")
+        } catch (exception: Exception) {
+            Log.w(TAG, "Could not show notice", exception)
+        }
+    }
+
+    private fun removeNotice() {
+        mainHandler.removeCallbacks(hideNotice)
+        noticeView?.let {
+            (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)
+        }
+        noticeView = null
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -574,11 +644,13 @@ class AppMonitoringService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        removeNotice()
         removeFeatureOverlay()
         Log.d(TAG, "Accessibility monitoring interrupted")
     }
 
     override fun onDestroy() {
+        removeNotice()
         removeFeatureOverlay()
 
         if (activeService === this) {
