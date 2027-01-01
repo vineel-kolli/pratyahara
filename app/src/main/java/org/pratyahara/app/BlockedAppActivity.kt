@@ -13,10 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -31,16 +27,10 @@ class BlockedAppActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val endsAtEpochMillis =
-            intent.getLongExtra(EXTRA_ENDS_AT, 0L)
-
-        val featureBlocked =
-            intent.getBooleanExtra(EXTRA_FEATURE_BLOCKED, false)
-
         val blockedPackageName =
             intent.getStringExtra(EXTRA_BLOCKED_PACKAGE)
 
-        if (endsAtEpochMillis <= 0L) {
+        if (blockedPackageName.isNullOrBlank()) {
             finish()
             return
         }
@@ -48,30 +38,18 @@ class BlockedAppActivity : ComponentActivity() {
         setContent {
             PratyaharaTheme {
                 BackHandler(enabled = true) {
-                    if (featureBlocked) {
-                        blockedPackageName?.let {
-                            AppMonitoringService.closeRestrictedContent(it)
-                        }
-                        finish()
-                    }
+                    // Keep the full-app restriction screen in place.
                 }
 
                 BlockingScreen(
-                    endsAtEpochMillis = endsAtEpochMillis,
-                    featureBlocked = featureBlocked,
-                    onSessionExpired = { finish() }
+                    packageName = blockedPackageName,
+                    onRestrictionEnded = { finish() }
                 )
             }
         }
     }
 
     companion object {
-        const val EXTRA_ENDS_AT =
-            "org.pratyahara.app.EXTRA_ENDS_AT"
-
-        const val EXTRA_FEATURE_BLOCKED =
-            "org.pratyahara.app.EXTRA_FEATURE_BLOCKED"
-
         const val EXTRA_BLOCKED_PACKAGE =
             "org.pratyahara.app.EXTRA_BLOCKED_PACKAGE"
     }
@@ -79,37 +57,16 @@ class BlockedAppActivity : ComponentActivity() {
 
 @androidx.compose.runtime.Composable
 private fun BlockingScreen(
-    endsAtEpochMillis: Long,
-    featureBlocked: Boolean,
-    onSessionExpired: () -> Unit
+    packageName: String,
+    onRestrictionEnded: () -> Unit
 ) {
-    var remainingSeconds by remember {
-        mutableIntStateOf(0)
-    }
-
-    LaunchedEffect(endsAtEpochMillis) {
-        while (true) {
-            val remainingMillis =
-                endsAtEpochMillis - System.currentTimeMillis()
-
-            remainingSeconds =
-                ((remainingMillis + 999L) / 1000L)
-                    .coerceAtLeast(0L)
-                    .toInt()
-
-            if (remainingMillis <= 0L) {
-                onSessionExpired()
-                break
-            }
-
-            delay(1000L)
+    LaunchedEffect(packageName) {
+        while (AppMonitoringService.isRestrictionActive(packageName)) {
+            delay(500L)
         }
-    }
 
-    val timerText = "%02d:%02d".format(
-        remainingSeconds / 60,
-        remainingSeconds % 60
-    )
+        onRestrictionEnded()
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -137,22 +94,9 @@ private fun BlockingScreen(
             Spacer(Modifier.height(12.dp))
 
             Text(
-                text = if (featureBlocked) {
-                    "This content is unavailable during your focus session."
-                } else {
-                    "This app is unavailable during your focus session."
-                },
+                text = "This app is unavailable during your focus session.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(Modifier.height(32.dp))
-
-            Text(
-                text = timerText,
-                fontSize = 44.sp,
-                fontWeight = FontWeight.Light,
-                color = MaterialTheme.colorScheme.primary
             )
         }
     }

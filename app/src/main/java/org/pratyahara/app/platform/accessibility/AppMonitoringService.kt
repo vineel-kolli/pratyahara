@@ -25,8 +25,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import org.pratyahara.app.data.repository.ScheduleRestrictionEvaluator
 import org.pratyahara.app.BlockedAppActivity
 import org.pratyahara.app.data.local.PratyaharaDatabase
 import org.pratyahara.app.data.repository.FocusSessionRepository
@@ -40,9 +43,6 @@ class AppMonitoringService : AccessibilityService() {
     private var blockedPackages: Set<String> = emptySet()
 
     @Volatile
-    private var activeSessionEndsAt: Long? = null
-
-    @Volatile
     private var instagramReelsEnabled = false
 
     @Volatile
@@ -54,11 +54,9 @@ class AppMonitoringService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var youtubeOverlayVisible = false
-    private var youtubeOverlayView: View? = null
-    private var youtubeOverlayTimerView: TextView? = null
-    private var youtubeOverlayTimer: Runnable? = null
-
+    private var featureOverlayVisible = false
+    private var featureOverlayView: View? = null
+    private var featureOverlayPackage: String? = null
     override fun onServiceConnected() {
         super.onServiceConnected()
 
@@ -92,19 +90,39 @@ class AppMonitoringService : AccessibilityService() {
             combine(
                 database.blockedAppDao().observeBlockedPackages(),
                 focusRepository.activeSession,
-                database.blockerSettingsDao().observeSettings()
-            ) { packages, session, settings ->
+                database.blockerSettingsDao().observeSettings(),
+                database.focusScheduleDao().observeSchedules(),
+                flow {
+                    while (true) {
+                        emit(Unit)
+                        delay(15_000L)
+                    }
+                }
+            ) { packages, session, settings, schedules, _ ->
+                val now = System.currentTimeMillis()
+                val manualSessionActive =
+                    session?.endsAtEpochMillis?.let { it > now } == true
+
+                val scheduled =
+                    ScheduleRestrictionEvaluator.evaluate(schedules)
+
                 MonitoringState(
-                    blockedPackages = packages.toSet(),
-                    sessionEndsAt = session?.endsAtEpochMillis,
+                    blockedPackages =
+                        (if (manualSessionActive) packages.toSet() else emptySet()) +
+                            scheduled.blockedPackages,
+
                     instagramReelsEnabled =
-                        settings?.instagramReelsEnabled ?: false,
+                        (manualSessionActive &&
+                            (settings?.instagramReelsEnabled ?: false)) ||
+                            scheduled.instagramReelsEnabled,
+
                     youtubeShortsEnabled =
-                        settings?.youtubeShortsEnabled ?: false
+                        (manualSessionActive &&
+                            (settings?.youtubeShortsEnabled ?: false)) ||
+                            scheduled.youtubeShortsEnabled
                 )
             }.collect { state ->
                 blockedPackages = state.blockedPackages
-                activeSessionEndsAt = state.sessionEndsAt
                 instagramReelsEnabled = state.instagramReelsEnabled
                 youtubeShortsEnabled = state.youtubeShortsEnabled
 
@@ -115,8 +133,11 @@ class AppMonitoringService : AccessibilityService() {
                         "shorts=${state.youtubeShortsEnabled}"
                 )
 
-                if (!state.youtubeShortsEnabled && youtubeOverlayVisible) {
-                    mainHandler.post { removeYoutubeOverlay() }
+                if (featureOverlayVisible &&
+                    ((featureOverlayPackage == INSTAGRAM_PACKAGE && !state.instagramReelsEnabled) ||
+                     (featureOverlayPackage == YOUTUBE_PACKAGE && !state.youtubeShortsEnabled))
+                ) {
+                    mainHandler.post { removeFeatureOverlay() }
                 }
             }
         }
@@ -131,38 +152,23 @@ class AppMonitoringService : AccessibilityService() {
 
         if (packageName == applicationContext.packageName) return
 
-        // Remove the YouTube overlay when the user leaves YouTube.
-        if (youtubeOverlayVisible && packageName != YOUTUBE_PACKAGE) {
-            removeYoutubeOverlay()
+        // Remove the feature overlay when its app is no longer foreground.
+        if (featureOverlayVisible && packageName != featureOverlayPackage) {
+            removeFeatureOverlay()
         }
 
         if (packageName != lastLaunchedPackage) {
             lastLaunchedPackage = null
         }
 
-        val sessionEndsAt = activeSessionEndsAt
-
-        if (sessionEndsAt == null ||
-            sessionEndsAt <= System.currentTimeMillis()
-        ) {
-            if (youtubeOverlayVisible) removeYoutubeOverlay()
-            lastLaunchedPackage = null
-            suppressedPackage = null
-            return
-        }
-
         // Full-app blocking always takes priority.
         if (packageName in blockedPackages) {
-            if (youtubeOverlayVisible) removeYoutubeOverlay()
+            if (featureOverlayVisible) removeFeatureOverlay()
 
             if (isWindowEvent(event.eventType) &&
                 lastLaunchedPackage != packageName
             ) {
-                launchBlockingScreen(
-                    packageName = packageName,
-                    sessionEndsAt = sessionEndsAt,
-                    featureBlocked = false
-                )
+                launchBlockingScreen(packageName)
             }
             return
         }
@@ -174,7 +180,7 @@ class AppMonitoringService : AccessibilityService() {
         }
 
         if (!featureEnabled) {
-            if (youtubeOverlayVisible) removeYoutubeOverlay()
+            if (featureOverlayVisible) removeFeatureOverlay()
 
             if (suppressedPackage == packageName) {
                 suppressedPackage = null
@@ -184,10 +190,8 @@ class AppMonitoringService : AccessibilityService() {
 
         if (!isFeatureCheckEvent(event.eventType)) return
 
-        // Do not repeatedly inspect the player while its overlay is visible.
-        if (packageName == YOUTUBE_PACKAGE && youtubeOverlayVisible) {
-            return
-        }
+        // Do not repeatedly inspect content while the feature overlay is visible.
+        if (featureOverlayVisible) return
 
         // After Back, wait until the actual player disappears.
         if (suppressedPackage == packageName) {
@@ -210,27 +214,19 @@ class AppMonitoringService : AccessibilityService() {
         if (isRestrictedContentOpen(packageName)) {
             Log.d(TAG, "Restricted content detected: $packageName")
 
-            if (packageName == YOUTUBE_PACKAGE) {
-                showYoutubeOverlay(sessionEndsAt)
-            } else {
-                launchBlockingScreen(
-                    packageName = packageName,
-                    sessionEndsAt = sessionEndsAt,
-                    featureBlocked = true
-                )
-            }
+            showFeatureOverlay(packageName)
         }
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (!youtubeOverlayVisible ||
+        if (!featureOverlayVisible ||
             event.keyCode != KeyEvent.KEYCODE_BACK
         ) {
             return false
         }
 
         if (event.action == KeyEvent.ACTION_UP) {
-            closeYoutubeShorts()
+            closeFeatureContent()
         }
 
         // Consume both key-down and key-up while the overlay is visible.
@@ -253,10 +249,33 @@ class AppMonitoringService : AccessibilityService() {
         queue.addLast(root to 0)
 
         var visited = 0
+        var mediaDebugCount = 0
 
         while (queue.isNotEmpty() && visited < MAX_NODES) {
             val (node, depth) = queue.removeFirst()
             visited++
+
+            if (node.isVisibleToUser && hasVisibleBounds(node) &&
+                mediaDebugCount < 40
+            ) {
+                val description = node.contentDescription?.toString().orEmpty()
+                val text = node.text?.toString().orEmpty()
+                val className = node.className?.toString().orEmpty()
+                val viewId = node.viewIdResourceName.orEmpty()
+
+                if (node.isClickable || node.isCheckable ||
+                    description.isNotBlank() || text.isNotBlank()
+                ) {
+                    Log.d(
+                        TAG,
+                        "MEDIA_NODE package=$packageName " +
+                            "class=$className clickable=${node.isClickable} " +
+                            "checkable=${node.isCheckable} " +
+                            "description=$description text=$text viewId=$viewId"
+                    )
+                    mediaDebugCount++
+                }
+            }
 
             if (node.isVisibleToUser && hasVisibleBounds(node)) {
                 val id = node.viewIdResourceName
@@ -319,7 +338,7 @@ class AppMonitoringService : AccessibilityService() {
     }
 
 
-    private fun pauseYoutubePlayback() {
+    private fun pauseRestrictedPlayback() {
         val audioManager =
             getSystemService(AUDIO_SERVICE) as AudioManager
 
@@ -334,8 +353,8 @@ class AppMonitoringService : AccessibilityService() {
         Log.d(TAG, "Sent media pause command to active media session")
     }
 
-    private fun showYoutubeOverlay(sessionEndsAt: Long) {
-        if (youtubeOverlayVisible) return
+    private fun showFeatureOverlay(packageName: String) {
+        if (featureOverlayVisible) return
 
         val windowManager =
             getSystemService(WINDOW_SERVICE) as WindowManager
@@ -382,7 +401,11 @@ class AppMonitoringService : AccessibilityService() {
 
         content.addView(
             makeText(
-                "YouTube Shorts are unavailable during your focus session.",
+                if (packageName == INSTAGRAM_PACKAGE) {
+                    "Instagram Reels are unavailable during your focus session."
+                } else {
+                    "YouTube Shorts are unavailable during your focus session."
+                },
                 15f,
                 Color.LTGRAY
             ).apply {
@@ -391,18 +414,8 @@ class AppMonitoringService : AccessibilityService() {
             centeredParams()
         )
 
-        val timerView = makeText(
-            "",
-            42f,
-            Color.rgb(130, 190, 170)
-        ).apply {
-            setPadding(0, dp(32), 0, 0)
-        }
-
-        content.addView(timerView, centeredParams())
-
         val closeButton = TextView(this).apply {
-            text = "Close Short"
+            text = if (packageName == INSTAGRAM_PACKAGE) "Close Reel" else "Close Short"
             textSize = 15f
             setTextColor(Color.rgb(16, 17, 20))
             gravity = Gravity.CENTER
@@ -415,8 +428,12 @@ class AppMonitoringService : AccessibilityService() {
             }
             isClickable = true
             isFocusable = true
-            contentDescription = "Close the YouTube Short"
-            setOnClickListener { closeYoutubeShorts() }
+            contentDescription = if (packageName == INSTAGRAM_PACKAGE) {
+                "Close Instagram Reel"
+            } else {
+                "Close YouTube Short"
+            }
+            setOnClickListener { closeFeatureContent() }
         }
 
         val buttonParams = LinearLayout.LayoutParams(
@@ -446,25 +463,23 @@ class AppMonitoringService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            title = "Pratyahara Shorts blocker"
+            title = "Pratyahara feature blocker"
         }
 
         try {
             windowManager.addView(root, layoutParams)
 
-            youtubeOverlayView = root
-            youtubeOverlayTimerView = timerView
-            youtubeOverlayVisible = true
+            featureOverlayView = root
+            featureOverlayPackage = packageName
+            featureOverlayVisible = true
 
             root.requestFocus()
-            pauseYoutubePlayback()
-            startYoutubeOverlayTimer(sessionEndsAt)
+            pauseRestrictedPlayback()
 
-            Log.d(TAG, "YouTube Shorts accessibility overlay displayed")
+            Log.d(TAG, "Feature blocking overlay displayed for $packageName")
         } catch (exception: Exception) {
-            youtubeOverlayView = null
-            youtubeOverlayTimerView = null
-            youtubeOverlayVisible = false
+            featureOverlayView = null
+            featureOverlayVisible = false
             Log.e(TAG, "Could not display YouTube overlay", exception)
         }
     }
@@ -476,71 +491,30 @@ class AppMonitoringService : AccessibilityService() {
         )
     }
 
-    private fun startYoutubeOverlayTimer(sessionEndsAt: Long) {
-        val timerView = youtubeOverlayTimerView ?: return
+    private fun closeFeatureContent() {
+        if (!featureOverlayVisible) return
 
-        val timer = object : Runnable {
-            override fun run() {
-                if (!youtubeOverlayVisible) return
+        val packageName = featureOverlayPackage ?: return
 
-                val remaining =
-                    sessionEndsAt - System.currentTimeMillis()
-
-                if (remaining <= 0L) {
-                    Log.d(TAG, "Focus session expired; removing YouTube overlay")
-                    removeYoutubeOverlay()
-                    suppressedPackage = null
-                    lastLaunchedPackage = null
-                    return
-                }
-
-                val seconds = (remaining + 999L) / 1000L
-                timerView.text = "%02d:%02d".format(
-                    seconds / 60,
-                    seconds % 60
-                )
-
-                mainHandler.postDelayed(this, 1000L)
-            }
-        }
-
-        youtubeOverlayTimer = timer
-        mainHandler.post(timer)
-    }
-
-    private fun closeYoutubeShorts() {
-        if (!youtubeOverlayVisible) return
-
-        suppressedPackage = YOUTUBE_PACKAGE
+        suppressedPackage = packageName
         lastLaunchedPackage = null
 
-        removeYoutubeOverlay()
+        pauseRestrictedPlayback()
+        removeFeatureOverlay()
 
         mainHandler.postDelayed({
-            if (activeService === this &&
-                suppressedPackage == YOUTUBE_PACKAGE
-            ) {
-                val performed =
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-
-                Log.d(
-                    TAG,
-                    "YouTube Shorts close action: success=$performed"
-                )
+            if (activeService === this && suppressedPackage == packageName) {
+                val performed = performGlobalAction(GLOBAL_ACTION_BACK)
+                Log.d(TAG, "Feature close action for $packageName: success=$performed")
             }
         }, BACK_ACTION_DELAY_MS)
     }
 
-    private fun removeYoutubeOverlay() {
-        youtubeOverlayTimer?.let {
-            mainHandler.removeCallbacks(it)
-        }
-        youtubeOverlayTimer = null
-
-        val view = youtubeOverlayView
-        youtubeOverlayView = null
-        youtubeOverlayTimerView = null
-        youtubeOverlayVisible = false
+    private fun removeFeatureOverlay() {
+        val view = featureOverlayView
+        featureOverlayView = null
+        featureOverlayVisible = false
+        featureOverlayPackage = null
 
         if (view != null) {
             try {
@@ -557,11 +531,7 @@ class AppMonitoringService : AccessibilityService() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
-    private fun launchBlockingScreen(
-        packageName: String,
-        sessionEndsAt: Long,
-        featureBlocked: Boolean
-    ) {
+    private fun launchBlockingScreen(packageName: String) {
         lastLaunchedPackage = packageName
 
         val intent = Intent(
@@ -571,16 +541,6 @@ class AppMonitoringService : AccessibilityService() {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
-
-            putExtra(
-                BlockedAppActivity.EXTRA_ENDS_AT,
-                sessionEndsAt
-            )
-
-            putExtra(
-                BlockedAppActivity.EXTRA_FEATURE_BLOCKED,
-                featureBlocked
             )
 
             putExtra(
@@ -594,8 +554,7 @@ class AppMonitoringService : AccessibilityService() {
 
             Log.d(
                 TAG,
-                "Blocking screen launched: package=$packageName, " +
-                    "featureBlocked=$featureBlocked"
+                "Blocking screen launched: package=$packageName"
             )
         } catch (exception: Exception) {
             lastLaunchedPackage = null
@@ -615,12 +574,12 @@ class AppMonitoringService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        removeYoutubeOverlay()
+        removeFeatureOverlay()
         Log.d(TAG, "Accessibility monitoring interrupted")
     }
 
     override fun onDestroy() {
-        removeYoutubeOverlay()
+        removeFeatureOverlay()
 
         if (activeService === this) {
             activeService = null
@@ -634,7 +593,6 @@ class AppMonitoringService : AccessibilityService() {
 
     private data class MonitoringState(
         val blockedPackages: Set<String>,
-        val sessionEndsAt: Long?,
         val instagramReelsEnabled: Boolean,
         val youtubeShortsEnabled: Boolean
     )
@@ -653,27 +611,10 @@ class AppMonitoringService : AccessibilityService() {
         @Volatile
         private var activeService: AppMonitoringService? = null
 
-        fun closeRestrictedContent(packageName: String) {
-            val service = activeService ?: return
-
-            if (packageName != INSTAGRAM_PACKAGE) return
-
-            service.suppressedPackage = packageName
-            service.lastLaunchedPackage = null
-
-            Handler(Looper.getMainLooper()).postDelayed({
-                if (activeService === service &&
-                    service.suppressedPackage == packageName
-                ) {
-                    val performed =
-                        service.performGlobalAction(GLOBAL_ACTION_BACK)
-
-                    Log.d(
-                        TAG,
-                        "Back action for $packageName: success=$performed"
-                    )
-                }
-            }, BACK_ACTION_DELAY_MS)
+        fun isRestrictionActive(packageName: String): Boolean {
+            val service = activeService ?: return false
+            return packageName in service.blockedPackages
         }
+
     }
 }

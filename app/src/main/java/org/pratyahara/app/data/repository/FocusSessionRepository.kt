@@ -8,7 +8,6 @@ import org.pratyahara.app.data.local.entity.FocusSessionEntity
 class FocusSessionRepository(
     private val dao: FocusSessionDao
 ) {
-
     val activeSession: Flow<FocusSessionEntity?> =
         dao.observeActiveSession().map { session ->
             session?.takeIf {
@@ -16,13 +15,13 @@ class FocusSessionRepository(
             }
         }
 
-    suspend fun startSession(durationMinutes: Int): Long {
-        require(durationMinutes in 1..1440) {
-            "Focus duration must be between 1 and 1440 minutes."
+    suspend fun startSession(durationSeconds: Int): Long {
+        require(durationSeconds in 1..86399) {
+            "Focus duration must be between 1 second and 23 hours, 59 minutes, 59 seconds."
         }
 
         val now = System.currentTimeMillis()
-        val endTime = now + durationMinutes * 60_000L
+        val endTime = now + durationSeconds * 1000L
 
         return dao.insertIfNoActiveSession(
             FocusSessionEntity(

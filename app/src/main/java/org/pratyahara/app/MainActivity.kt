@@ -1,4 +1,3 @@
-
 package org.pratyahara.app
 
 import android.os.Bundle
@@ -6,9 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BarChart
@@ -16,24 +19,34 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import org.pratyahara.app.data.local.PratyaharaDatabase
-import org.pratyahara.app.data.repository.FocusSessionRepository
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.pratyahara.app.data.local.PratyaharaDatabase
+import org.pratyahara.app.data.repository.FocusSessionRepository
+import org.pratyahara.app.data.repository.FocusScheduleRepository
 import org.pratyahara.app.ui.theme.PratyaharaTheme
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 
 private enum class AppTab {
     HOME, BLOCKERS, INSIGHTS, SETTINGS
 }
 
+private enum class HomeScreen {
+    MAIN, SCHEDULES ,  CREATE_SCHEDULE
+}
+
+
 class MainActivity : ComponentActivity() {
     private lateinit var focusSessionRepository: FocusSessionRepository
+    private lateinit var focusScheduleRepository: FocusScheduleRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,56 +54,132 @@ class MainActivity : ComponentActivity() {
 
         val database = PratyaharaDatabase.getInstance(this)
         focusSessionRepository = FocusSessionRepository(database.focusSessionDao())
+        focusScheduleRepository = FocusScheduleRepository(database)
 
         setContent {
             PratyaharaTheme {
-                PratyaharaApp(focusSessionRepository)
+                PratyaharaApp(focusSessionRepository, focusScheduleRepository)
             }
         }
     }
 }
 
 @Composable
-private fun PratyaharaApp(repository: FocusSessionRepository) {
+private fun PratyaharaApp(
+    repository: FocusSessionRepository,
+    scheduleRepository: FocusScheduleRepository
+) {
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
+    var homeScreen by rememberSaveable {
+        mutableStateOf(HomeScreen.MAIN)
+    }
+
+    var editingScheduleId by rememberSaveable {
+        mutableStateOf<Long?>(null)
+    }
+
+    BackHandler(
+        enabled = selectedTab == AppTab.HOME &&
+            homeScreen != HomeScreen.MAIN
+    ) {
+        homeScreen = when (homeScreen) {
+            HomeScreen.CREATE_SCHEDULE -> HomeScreen.SCHEDULES
+            HomeScreen.SCHEDULES -> HomeScreen.MAIN
+            HomeScreen.MAIN -> HomeScreen.MAIN
+        }
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp
+            if (selectedTab != AppTab.HOME ||
+                homeScreen == HomeScreen.MAIN
             ) {
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.HOME,
-                    onClick = { selectedTab = AppTab.HOME },
-                    icon = { Icon(Icons.Outlined.Home, contentDescription = "Home") },
-                    label = null
-                )
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.BLOCKERS,
-                    onClick = { selectedTab = AppTab.BLOCKERS },
-                    icon = { Icon(Icons.Outlined.Apps, contentDescription = "Blockers") },
-                    label = null
-                )
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.INSIGHTS,
-                    onClick = { selectedTab = AppTab.INSIGHTS },
-                    icon = { Icon(Icons.Outlined.BarChart, contentDescription = "Insights") },
-                    label = null
-                )
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.SETTINGS,
-                    onClick = { selectedTab = AppTab.SETTINGS },
-                    icon = { Icon(Icons.Outlined.Settings, contentDescription = "Settings") },
-                    label = null
-                )
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = selectedTab == AppTab.HOME,
+                        onClick = {
+                            selectedTab = AppTab.HOME
+                            homeScreen = HomeScreen.MAIN
+                        },
+                        icon = {
+                            Icon(Icons.Outlined.Home, contentDescription = "Home")
+                        },
+                        label = null
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == AppTab.BLOCKERS,
+                        onClick = { selectedTab = AppTab.BLOCKERS },
+                        icon = {
+                            Icon(Icons.Outlined.Apps, contentDescription = "Blockers")
+                        },
+                        label = null
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == AppTab.INSIGHTS,
+                        onClick = { selectedTab = AppTab.INSIGHTS },
+                        icon = {
+                            Icon(Icons.Outlined.BarChart, contentDescription = "Insights")
+                        },
+                        label = null
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == AppTab.SETTINGS,
+                        onClick = { selectedTab = AppTab.SETTINGS },
+                        icon = {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        },
+                        label = null
+                    )
+                }
             }
         }
     ) { padding ->
         when (selectedTab) {
-            AppTab.HOME -> HomeScreen(repository, Modifier.padding(padding))
+            AppTab.HOME -> {
+                when (homeScreen) {
+                    HomeScreen.MAIN -> HomeScreen(
+                        repository = repository,
+                        onOpenSchedules = {
+                            homeScreen = HomeScreen.SCHEDULES
+                        },
+                        modifier = Modifier.padding(padding)
+                    )
+
+                    HomeScreen.SCHEDULES -> ScheduleListScreen(
+                        repository = scheduleRepository,
+                        onBack = {
+                            homeScreen = HomeScreen.MAIN
+                        },
+                        onAdd = {
+                            editingScheduleId = null
+                            homeScreen = HomeScreen.CREATE_SCHEDULE
+                        },
+                        onEdit = { scheduleId ->
+                            editingScheduleId = scheduleId
+                            homeScreen = HomeScreen.CREATE_SCHEDULE
+                        },
+                        modifier = Modifier.padding(padding)
+                    )
+
+                    HomeScreen.CREATE_SCHEDULE -> ScheduleEditorScreen(
+                        repository = scheduleRepository,
+                        scheduleId = editingScheduleId,
+                        onCancel = {
+                            homeScreen = HomeScreen.SCHEDULES
+                        },
+                        onSaved = {
+                            homeScreen = HomeScreen.SCHEDULES
+                        },
+                        modifier = Modifier.padding(padding)
+                    )
+                }
+            }
+
             AppTab.BLOCKERS -> AppBlockerScreen(Modifier.padding(padding))
             AppTab.INSIGHTS -> SimpleScreen("Insights", Modifier.padding(padding))
             AppTab.SETTINGS -> SimpleScreen("Settings", Modifier.padding(padding))
@@ -101,12 +190,19 @@ private fun PratyaharaApp(repository: FocusSessionRepository) {
 @Composable
 private fun HomeScreen(
     repository: FocusSessionRepository,
+    onOpenSchedules: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeSession by repository.activeSession.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
-    var remainingSeconds by remember { mutableIntStateOf(25 * 60) }
+
+    var hours by rememberSaveable { mutableIntStateOf(0) }
+    var minutes by rememberSaveable { mutableIntStateOf(0) }
+    var seconds by rememberSaveable { mutableIntStateOf(0) }
+    var remainingSeconds by remember { mutableIntStateOf(0) }
     var startError by remember { mutableStateOf(false) }
+
+    val selectedDuration = hours * 3600 + minutes * 60 + seconds
 
     LaunchedEffect(repository) {
         repository.expireSessionIfNeeded()
@@ -116,7 +212,7 @@ private fun HomeScreen(
         val session = activeSession
 
         if (session == null) {
-            remainingSeconds = 25 * 60
+            remainingSeconds = 0
         } else {
             while (true) {
                 val remainingMillis =
@@ -136,39 +232,28 @@ private fun HomeScreen(
         }
     }
 
-    val timerText = "%02d:%02d".format(
-        remainingSeconds / 60,
+    val timerText = "%02d:%02d:%02d".format(
+        remainingSeconds / 3600,
+        (remainingSeconds % 3600) / 60,
         remainingSeconds % 60
     )
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 22.dp)
+            .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
-        Spacer(Modifier.height(20.dp))
-
-        // Minimal brand header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(
-                        MaterialTheme.colorScheme.primary,
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "प",
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            Text(
+                text = "प",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 27.sp,
+                fontWeight = FontWeight.Medium
+            )
 
             Text(
                 text = "Pratyāhāra",
@@ -177,187 +262,211 @@ private fun HomeScreen(
             )
         }
 
-        Spacer(Modifier.height(30.dp))
+        Spacer(Modifier.weight(1f))
 
-        // Focus area
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp)
+        if (activeSession == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "FOCUS",
-                    style = MaterialTheme.typography.labelMedium,
-                    letterSpacing = 2.sp,
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
+                DurationWheel(
+                    label = "HOURS",
+                    maximum = 23,
+                    selected = hours,
+                    onSelected = { hours = it },
+                    modifier = Modifier.weight(1f)
                 )
 
-                Spacer(Modifier.height(18.dp))
+                DurationWheel(
+                    label = "MINUTES",
+                    maximum = 59,
+                    selected = minutes,
+                    onSelected = { minutes = it },
+                    modifier = Modifier.weight(1f)
+                )
 
+                DurationWheel(
+                    label = "SECONDS",
+                    maximum = 59,
+                    selected = seconds,
+                    onSelected = { seconds = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Text(
                     text = timerText,
-                    fontSize = 48.sp,
-                    lineHeight = 54.sp,
-                    fontWeight = FontWeight.Light
+                    fontSize = 52.sp,
+                    lineHeight = 60.sp,
+                    fontWeight = FontWeight.Light,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(8.dp))
 
-                Button(
-                    onClick = {
-                        if (activeSession == null) {
-                            startError = false
-                            scope.launch {
-                                try {
-                                    repository.startSession(25)
-                                } catch (exception: IllegalStateException) {
-                                    startError = true
-                                }
-                            }
+                Text(
+                    text = "REMAINING",
+                    style = MaterialTheme.typography.labelMedium,
+                    letterSpacing = 2.sp,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(36.dp))
+
+        Button(
+            onClick = {
+                if (activeSession == null && selectedDuration > 0) {
+                    startError = false
+                    scope.launch {
+                        try {
+                            repository.startSession(selectedDuration)
+                        } catch (exception: IllegalStateException) {
+                            startError = true
                         }
-                    },
-                    enabled = activeSession == null,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        disabledContainerColor = MaterialTheme.colorScheme.onPrimary.copy(
-                            alpha = 0.16f
-                        ),
-                        disabledContentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    Text(
-                        text = if (activeSession == null) "Start focus" else "Focus active",
-                        modifier = Modifier.padding(vertical = 5.dp)
-                    )
+                    }
                 }
-
-                if (startError) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "A focus session is already active.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(30.dp))
-
-        // Restriction shortcuts
-        Text(
-            text = "YOUR SPACE",
-            style = MaterialTheme.typography.labelMedium,
-            letterSpacing = 1.5.sp,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        BoundaryRow(
-            icon = Icons.Outlined.Apps,
-            title = "App blocking"
-        )
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        BoundaryRow(
-            icon = Icons.Outlined.Home,
-            title = "Website blocking"
-        )
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        BoundaryRow(
-            icon = Icons.Outlined.BarChart,
-            title = "Study mode"
-        )
-
-        Spacer(Modifier.height(30.dp))
-
-        // Daily focus summary
-        Text(
-            text = "TODAY",
-            style = MaterialTheme.typography.labelMedium,
-            letterSpacing = 1.5.sp,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface
+            },
+            enabled = activeSession != null || selectedDuration > 0,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = "Focus time",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "0 min",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                CircularProgressIndicator(
-                    progress = { 0f },
-                    modifier = Modifier.size(42.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    strokeWidth = 4.dp
-                )
-            }
+            Text(
+                text = if (activeSession == null) "Start Focus" else "Focus Active",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium
+            )
         }
 
-        Spacer(Modifier.height(24.dp))
+        if (startError) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "A focus session is already active.",
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+                Spacer(Modifier.height(20.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenSchedules)
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Schedules",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            Spacer(Modifier.weight(1f))
+
+            Text(
+                text = "Manage  ›",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Spacer(Modifier.weight(1f))
     }
 }
-
 @Composable
-private fun BoundaryRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String
+private fun DurationWheel(
+    label: String,
+    maximum: Int,
+    selected: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(66.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = selected
+    )
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            val value = listState.firstVisibleItemIndex.coerceIn(0, maximum)
+            onSelected(value)
+        }
+    }
+
+    LaunchedEffect(selected) {
+        if (!listState.isScrollInProgress &&
+            listState.firstVisibleItemIndex != selected
+        ) {
+            listState.animateScrollToItem(selected)
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(23.dp)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            letterSpacing = 1.sp,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
         )
 
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleMedium
-        )
+        Spacer(Modifier.height(12.dp))
 
-        Text(
-            text = "›",
-            fontSize = 25.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-        )
+        LazyColumn(
+            state = listState,
+            flingBehavior = rememberSnapFlingBehavior(
+                lazyListState = listState,
+                snapPosition = SnapPosition.Start
+            ),
+            contentPadding = PaddingValues(vertical = 52.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(156.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            items(maximum + 1) { index ->
+                val isSelected = index == selected
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .background(
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            } else {
+                                Color.Transparent
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "%02d".format(index),
+                        fontSize = if (isSelected) 30.sp else 21.sp,
+                        fontWeight = if (isSelected) {
+                            FontWeight.Medium
+                        } else {
+                            FontWeight.Normal
+                        },
+                        color = MaterialTheme.colorScheme.onBackground.copy(
+                            alpha = if (isSelected) 1f else 0.35f
+                        )
+                    )
+                }
+            }
+        }
     }
 }
 
