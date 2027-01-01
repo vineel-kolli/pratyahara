@@ -6,20 +6,15 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.media.AudioManager
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,14 +44,10 @@ class AppMonitoringService : AccessibilityService() {
     private var youtubeShortsEnabled = false
 
     private var lastLaunchedPackage: String? = null
-    private var suppressedPackage: String? = null
     private val lastFeatureCheckAt = mutableMapOf<String, Long>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var featureOverlayVisible = false
-    private var featureOverlayView: View? = null
-    private var featureOverlayPackage: String? = null
     private var noticeView: View? = null
     private val hideNotice = Runnable { removeNotice() }
 
@@ -77,8 +68,7 @@ class AppMonitoringService : AccessibilityService() {
                 notificationTimeout = 100
 
                 flags =
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                    AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             }
         )
 
@@ -135,13 +125,6 @@ class AppMonitoringService : AccessibilityService() {
                         "reels=${state.instagramReelsEnabled}, " +
                         "shorts=${state.youtubeShortsEnabled}"
                 )
-
-                if (featureOverlayVisible &&
-                    ((featureOverlayPackage == INSTAGRAM_PACKAGE && !state.instagramReelsEnabled) ||
-                     (featureOverlayPackage == YOUTUBE_PACKAGE && !state.youtubeShortsEnabled))
-                ) {
-                    mainHandler.post { removeFeatureOverlay() }
-                }
             }
         }
 
@@ -155,18 +138,12 @@ class AppMonitoringService : AccessibilityService() {
 
         if (packageName == applicationContext.packageName) return
 
-        // Remove the feature overlay when its app is no longer foreground.
-        if (featureOverlayVisible && packageName != featureOverlayPackage) {
-            removeFeatureOverlay()
-        }
-
         if (packageName != lastLaunchedPackage) {
             lastLaunchedPackage = null
         }
 
         // Full-app blocking always takes priority.
         if (packageName in blockedPackages) {
-            if (featureOverlayVisible) removeFeatureOverlay()
 
             if (isWindowEvent(event.eventType) &&
                 lastLaunchedPackage != packageName
@@ -182,29 +159,9 @@ class AppMonitoringService : AccessibilityService() {
             else -> false
         }
 
-        if (!featureEnabled) {
-            if (featureOverlayVisible) removeFeatureOverlay()
-
-            if (suppressedPackage == packageName) {
-                suppressedPackage = null
-            }
-            return
-        }
+        if (!featureEnabled) return
 
         if (!isFeatureCheckEvent(event.eventType)) return
-
-        // Do not repeatedly inspect content while the feature overlay is visible.
-        if (featureOverlayVisible) return
-
-        // After Back, wait until the actual player disappears.
-        if (suppressedPackage == packageName) {
-            if (!isRestrictedContentOpen(packageName)) {
-                Log.d(TAG, "Restricted player closed: $packageName")
-                suppressedPackage = null
-                lastLaunchedPackage = null
-            }
-            return
-        }
 
         if (lastLaunchedPackage == packageName) return
 
@@ -288,21 +245,6 @@ class AppMonitoringService : AccessibilityService() {
         noticeView = null
     }
 
-    override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (!featureOverlayVisible ||
-            event.keyCode != KeyEvent.KEYCODE_BACK
-        ) {
-            return false
-        }
-
-        if (event.action == KeyEvent.ACTION_UP) {
-            closeFeatureContent()
-        }
-
-        // Consume both key-down and key-up while the overlay is visible.
-        return true
-    }
-
     private fun isRestrictedContentOpen(packageName: String): Boolean {
         val root = try {
             rootInActiveWindow
@@ -319,33 +261,10 @@ class AppMonitoringService : AccessibilityService() {
         queue.addLast(root to 0)
 
         var visited = 0
-        var mediaDebugCount = 0
 
         while (queue.isNotEmpty() && visited < MAX_NODES) {
             val (node, depth) = queue.removeFirst()
             visited++
-
-            if (node.isVisibleToUser && hasVisibleBounds(node) &&
-                mediaDebugCount < 40
-            ) {
-                val description = node.contentDescription?.toString().orEmpty()
-                val text = node.text?.toString().orEmpty()
-                val className = node.className?.toString().orEmpty()
-                val viewId = node.viewIdResourceName.orEmpty()
-
-                if (node.isClickable || node.isCheckable ||
-                    description.isNotBlank() || text.isNotBlank()
-                ) {
-                    Log.d(
-                        TAG,
-                        "MEDIA_NODE package=$packageName " +
-                            "class=$className clickable=${node.isClickable} " +
-                            "checkable=${node.isCheckable} " +
-                            "description=$description text=$text viewId=$viewId"
-                    )
-                    mediaDebugCount++
-                }
-            }
 
             if (node.isVisibleToUser && hasVisibleBounds(node)) {
                 val id = node.viewIdResourceName
@@ -408,195 +327,6 @@ class AppMonitoringService : AccessibilityService() {
     }
 
 
-    private fun pauseRestrictedPlayback() {
-        val audioManager =
-            getSystemService(AUDIO_SERVICE) as AudioManager
-
-        audioManager.dispatchMediaKeyEvent(
-            KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)
-        )
-
-        audioManager.dispatchMediaKeyEvent(
-            KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE)
-        )
-
-        Log.d(TAG, "Sent media pause command to active media session")
-    }
-
-    private fun showFeatureOverlay(packageName: String) {
-        if (featureOverlayVisible) return
-
-        val windowManager =
-            getSystemService(WINDOW_SERVICE) as WindowManager
-
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(16, 17, 20))
-            isFocusable = true
-            isFocusableInTouchMode = true
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        }
-
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(32), dp(32), dp(32), dp(32))
-        }
-
-        fun makeText(
-            value: String,
-            size: Float,
-            color: Int,
-            bold: Boolean = false
-        ): TextView {
-            return TextView(this).apply {
-                text = value
-                textSize = size
-                setTextColor(color)
-                gravity = Gravity.CENTER
-                if (bold) setTypeface(typeface, Typeface.BOLD)
-            }
-        }
-
-        content.addView(
-            makeText("प", 42f, Color.rgb(130, 190, 170), true),
-            centeredParams()
-        )
-
-        content.addView(
-            makeText("Stay focused", 27f, Color.WHITE, true).apply {
-                setPadding(0, dp(28), 0, 0)
-            },
-            centeredParams()
-        )
-
-        content.addView(
-            makeText(
-                if (packageName == INSTAGRAM_PACKAGE) {
-                    "Instagram Reels are unavailable during your focus session."
-                } else {
-                    "YouTube Shorts are unavailable during your focus session."
-                },
-                15f,
-                Color.LTGRAY
-            ).apply {
-                setPadding(0, dp(12), 0, 0)
-            },
-            centeredParams()
-        )
-
-        val closeButton = TextView(this).apply {
-            text = if (packageName == INSTAGRAM_PACKAGE) "Close Reel" else "Close Short"
-            textSize = 15f
-            setTextColor(Color.rgb(16, 17, 20))
-            gravity = Gravity.CENTER
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(28), dp(14), dp(28), dp(14))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(28).toFloat()
-                setColor(Color.WHITE)
-            }
-            isClickable = true
-            isFocusable = true
-            contentDescription = if (packageName == INSTAGRAM_PACKAGE) {
-                "Close Instagram Reel"
-            } else {
-                "Close YouTube Short"
-            }
-            setOnClickListener { closeFeatureContent() }
-        }
-
-        val buttonParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            gravity = Gravity.CENTER
-            topMargin = dp(32)
-        }
-
-        content.addView(closeButton, buttonParams)
-
-        root.addView(
-            content,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
-        )
-
-        val layoutParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            title = "Pratyahara feature blocker"
-        }
-
-        try {
-            windowManager.addView(root, layoutParams)
-
-            featureOverlayView = root
-            featureOverlayPackage = packageName
-            featureOverlayVisible = true
-
-            root.requestFocus()
-            pauseRestrictedPlayback()
-
-            Log.d(TAG, "Feature blocking overlay displayed for $packageName")
-        } catch (exception: Exception) {
-            featureOverlayView = null
-            featureOverlayVisible = false
-            Log.e(TAG, "Could not display YouTube overlay", exception)
-        }
-    }
-
-    private fun centeredParams(): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-    }
-
-    private fun closeFeatureContent() {
-        if (!featureOverlayVisible) return
-
-        val packageName = featureOverlayPackage ?: return
-
-        suppressedPackage = packageName
-        lastLaunchedPackage = null
-
-        pauseRestrictedPlayback()
-        removeFeatureOverlay()
-
-        mainHandler.postDelayed({
-            if (activeService === this && suppressedPackage == packageName) {
-                val performed = performGlobalAction(GLOBAL_ACTION_BACK)
-                Log.d(TAG, "Feature close action for $packageName: success=$performed")
-            }
-        }, BACK_ACTION_DELAY_MS)
-    }
-
-    private fun removeFeatureOverlay() {
-        val view = featureOverlayView
-        featureOverlayView = null
-        featureOverlayVisible = false
-        featureOverlayPackage = null
-
-        if (view != null) {
-            try {
-                val windowManager =
-                    getSystemService(WINDOW_SERVICE) as WindowManager
-                windowManager.removeView(view)
-            } catch (exception: Exception) {
-                Log.w(TAG, "Could not remove YouTube overlay", exception)
-            }
-        }
-    }
-
     private fun dp(value: Int): Int {
         return (value * resources.displayMetrics.density).toInt()
     }
@@ -645,13 +375,11 @@ class AppMonitoringService : AccessibilityService() {
 
     override fun onInterrupt() {
         removeNotice()
-        removeFeatureOverlay()
         Log.d(TAG, "Accessibility monitoring interrupted")
     }
 
     override fun onDestroy() {
         removeNotice()
-        removeFeatureOverlay()
 
         if (activeService === this) {
             activeService = null
@@ -676,7 +404,6 @@ class AppMonitoringService : AccessibilityService() {
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
 
         private const val FEATURE_CHECK_INTERVAL_MS = 1200L
-        private const val BACK_ACTION_DELAY_MS = 250L
         private const val MAX_NODES = 250
         private const val MAX_DEPTH = 15
 
