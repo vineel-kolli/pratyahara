@@ -80,16 +80,19 @@ The generated APK is:
 
 ## Verify APK Signing
 
-Use Android SDK Build Tools:
+Use `apksigner` from the Android SDK Build Tools installation.
+
+For example, if your Android SDK is installed at `~/Android/Sdk` and Build Tools version `36.0.0` is installed:
 
 ```bash
-$ANDROID_HOME/build-tools/<VERSION>/apksigner verify \
+"$HOME/Android/Sdk/build-tools/36.0.0/apksigner" verify \
     --verbose --print-certs \
     app/build/outputs/apk/release/app-release.apk
 ```
 
-Confirm that:
+Adjust the SDK path and Build Tools version to match your environment.
 
+Confirm that:
 - Signature verification succeeds.
 - The signer certificate matches the expected release certificate.
 - The APK is signed with the project's established release key.

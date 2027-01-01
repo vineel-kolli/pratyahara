@@ -151,6 +151,14 @@ The roadmap may evolve based on testing and user feedback.
 
 Pratyāhāra is under active development. The first public release will follow final documentation review and GitHub release publication.
 
+## License
+
+This project is licensed under the Apache License 2.0. You may use, modify and distribute the software under its terms.
+
+See [LICENSE](LICENSE) for the full license text.
+
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+
 ## Developer Documentation
 
 Technical documentation for contributors and developers:
@@ -159,7 +167,7 @@ Technical documentation for contributors and developers:
 - [Development Setup](docs/INSTALLATION.md) — prerequisites, cloning, building, testing and installing.
 - [Accessibility Service](docs/ACCESSIBILITY.md) — monitoring, app blocking, Reels and Shorts detection, limitations and privacy.
 - [Release Guide](docs/RELEASING.md) — release signing, APK builds, verification and publishing.
-- [Branding](docs/BRANDING.md) — logo assets, identity and usage.
+
 
 
 
